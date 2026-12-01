@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Крестики-нолики</title>
+
+    <style>
+        body {
+            font-family: sans-serif;
+            max-width: 360px;
+            margin: 40px auto;
+            padding: 0 16px;
+            text-align: center;
+        }
+
+        #status {
+            min-height: 24px;
+        }
+
+        #board {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            margin: 20px 0;
+        }
+
+        .cell {
+            aspect-ratio: 1;
+            font-size: 48px;
+            cursor: pointer;
+        }
+
+        .cell:disabled {
+            cursor: default;
+        }
+
+        #new-game {
+            padding: 10px 20px;
+            cursor: pointer;
+        }
+
+        #game-id {
+            overflow-wrap: anywhere;
+            color: #666;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <h1>Крестики-нолики</h1>
+    <p>Ты играешь за X и ходишь первым.</p>
+
+    <p id="status" role="status">Создаём игру...</p>
+    <div id="board" aria-label="Игровое поле"></div>
+
+    <button id="new-game" type="button">Новая игра</button>
+    <p id="game-id"></p>
+
+    <script>
+        const boardElement = document.getElementById("board");
+        const statusElement = document.getElementById("status");
+        const gameIdElement = document.getElementById("game-id");
+        const newGameButton = document.getElementById("new-game");
+
+        let session = null;
+        let busy = false;
+
+        // Определяем, завершилась ли игра на текущем поле.
+        function getResult(board) {
+            const lines = [
+                [[0, 0], [0, 1], [0, 2]],
+                [[1, 0], [1, 1], [1, 2]],
+                [[2, 0], [2, 1], [2, 2]],
+
+                [[0, 0], [1, 0], [2, 0]],
+                [[0, 1], [1, 1], [2, 1]],
+                [[0, 2], [1, 2], [2, 2]],
+
+                [[0, 0], [1, 1], [2, 2]],
+                [[0, 2], [1, 1], [2, 0]]
+            ];
+
+            for (const line of lines) {
+                const [first, second, third] = line;
+
+                const value = board[first[0]][first[1]];
+
+                if (
+                    value !== 0 &&
+                    value === board[second[0]][second[1]] &&
+                    value === board[third[0]][third[1]]
+                ) {
+                    return value;
+                }
+            }
+
+            const isFull = board.every(row =>
+                row.every(cell => cell !== 0)
+            );
+
+            return isFull ? 2 : 0;
+        }
+
+        // Рисуем поле и обновляем сообщение о состоянии игры.
+        function render() {
+            boardElement.replaceChildren();
+
+            if (!session) {
+                gameIdElement.textContent = "";
+                return;
+            }
+
+            const result = getResult(session.board);
+
+            if (result === 1) {
+                statusElement.textContent = "Ты победил!";
+            } else if (result === -1) {
+                statusElement.textContent = "Победил компьютер.";
+            } else if (result === 2) {
+                statusElement.textContent = "Ничья.";
+            } else {
+                statusElement.textContent = "Твой ход: поставь X.";
+            }
+
+            gameIdElement.textContent = `Игра: ${session.id}`;
+
+            for (let row = 0; row < 3; row++) {
+                for (let column = 0; column < 3; column++) {
+                    const cell = session.board[row][column];
+                    const button = document.createElement("button");
+
+                    button.className = "cell";
+                    button.type = "button";
+                    button.textContent =
+                        cell === 1 ? "X" : cell === -1 ? "O" : "";
+
+                    button.setAttribute(
+                        "aria-label",
+                        `Строка ${row + 1}, столбец ${column + 1}`
+                    );
+
+                    button.disabled = busy || result !== 0 || cell !== 0;
+
+                    button.addEventListener("click", () => {
+                        makeMove(row, column);
+                    });
+
+                    boardElement.appendChild(button);
+                }
+            }
+
+            newGameButton.disabled = busy;
+        }
+
+        // Отправляем запрос и превращаем успешный ответ в объект JavaScript.
+        async function sendRequest(url, options) {
+            const response = await fetch(url, options);
+
+            if (!response.ok) {
+                const message = await response.text();
+                throw new Error(message || `Ошибка HTTP ${response.status}`);
+            }
+
+            return response.json();
+        }
+
+        // Создаём новую пустую игру на сервере.
+        async function createGame() {
+            busy = true;
+            newGameButton.disabled = true;
+            statusElement.textContent = "Создаём игру...";
+
+            try {
+                session = await sendRequest("/game", {
+                    method: "POST"
+                });
+
+                statusElement.textContent = "";
+            } catch (error) {
+                session = null;
+                statusElement.textContent =
+                    `Не удалось создать игру: ${error.message}`;
+            } finally {
+                busy = false;
+                newGameButton.disabled = false;
+                render();
+            }
+        }
+
+        // Добавляем X в копию поля и отправляем её серверу.
+        async function makeMove(row, column) {
+            if (
+                busy ||
+                !session ||
+                getResult(session.board) !== 0 ||
+                session.board[row][column] !== 0
+            ) {
+                return;
+            }
+
+            const nextBoard = session.board.map(line => [...line]);
+            nextBoard[row][column] = 1;
+
+            busy = true;
+            render();
+            statusElement.textContent = "Компьютер думает...";
+
+            try {
+                session = await sendRequest(`/game/${session.id}`, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({ board: nextBoard })
+                });
+            } catch (error) {
+                busy = false;
+                render();
+                statusElement.textContent =
+                    `Не удалось сделать ход: ${error.message}`;
+                return;
+            }
+
+            busy = false;
+            render();
+        }
+
+        newGameButton.addEventListener("click", createGame);
+
+        // При открытии страницы сразу начинаем новую игру.
+        createGame();
+    </script>
+</body>
+</html>
